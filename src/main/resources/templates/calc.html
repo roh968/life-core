@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="ko" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <title>LifeCore - 지급금 산출 시스템</title>
+    <link rel="stylesheet" href="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/css/bootstrap.min.css">
+    <style>
+        .container { max-width: 900px; margin-top: 30px; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h2 class="mb-4">LifeCore - 지급금 산출 시스템</h2>
+    <p class="text-muted">Spring Boot + H2 + Docker 기반 시뮬레이션</p>
+
+    <hr>
+
+    <div class="card p-4 mb-4 bg-light">
+        <h4>0. 초기화된 가상 고객 리스트 (DB 자동 삽입)</h4>
+        <table class="table table-sm table-striped">
+            <thead><tr><th>ID</th><th>이름</th><th>주민번호</th><th>계약 기간</th><th>월 납입료</th></tr></thead>
+            <tbody>
+            <tr th:each="customer : ${customers}">
+                <td th:text="${customer.customerId}"></td>
+                <td th:text="${customer.name}"></td>
+                <td th:text="${customer.residentRegNum}"></td>
+                <td><span class="text-muted">조회 필요</span></td>
+                <td><span class="text-muted">조회 필요</span></td>
+            </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="card p-4 mb-4">
+        <h4>1. 고객 및 계약 조회 (GET /api/search-policy)</h4>
+        <p class="text-secondary small">상단 리스트의 이름과 주민번호를 입력하여 조회하세요.</p>
+        <div class="form-row">
+            <div class="form-group col-md-4"><label for="searchName">이름</label><input type="text" id="searchName" class="form-control" placeholder="예: 김한화"></div>
+            <div class="form-group col-md-5"><label for="searchRRN">주민번호</label><input type="text" id="searchRRN" class="form-control" placeholder="예: 901010-1234567"></div>
+            <div class="form-group col-md-3 align-self-end"><button id="searchButton" class="btn btn-info btn-block">계약 조회</button></div>
+        </div>
+
+        <div id="policyResultArea" style="display: none;" class="alert alert-success mt-3">
+            <p><strong>[조회된 계약 상세]</strong></p>
+            <p>계약 ID: <span id="viewPolicyId"></span>, 상품: <span id="viewProductName"></span> (<span id="viewContractPeriodYears"></span>년 계약)</p>
+            <p>월 납입료: <span id="viewMonthlyPremium"></span>, **총 납입 원금 (초기값): <span id="viewTotalPaidPremium"></span>**</p>
+            <hr>
+            <button id="usePolicyButton" class="btn btn-warning btn-sm">이 계약 정보로 산출 요청 폼 채우기</button>
+        </div>
+    </div>
+
+    <hr>
+
+    <div class="card p-4 mb-4">
+        <h4>2. 해약환급금 산출 요청</h4>
+        <div class="form-group">
+            <label for="policyId">계약 ID (Policy ID):</label>
+            <input type="number" id="policyId" class="form-control" placeholder="조회된 Policy ID가 자동 입력됩니다.">
+        </div>
+        <div class="form-group">
+            <label for="totalPaidPremium">총 납입 보험료 (원금):</label>
+            <input type="number" id="totalPaidPremium" class="form-control" placeholder="조회된 총 납입 원금이 자동 입력됩니다.">
+        </div>
+        <button id="calcButton" class="btn btn-primary btn-block">
+            해약환급금 산출 요청 (POST /api/calculate)
+        </button>
+    </div>
+
+    <div class="card p-4">
+        <h4>3. 산출 결과</h4>
+        <div id="resultArea" style="display: none;">
+            <table class="table table-bordered">
+                <tbody>
+                <tr><th>계약 ID</th><td id="resPolicyId"></td></tr>
+                <tr><th>총 납입 원금</th><td id="resTotalPaid"></td></tr>
+                <tr class="table-info"><th>책임준비금 (누적 적립금)</th><td id="resReserve"></td></tr>
+                <tr class="table-warning"><th>해지공제액 (미상각 신계약비)</th><td id="resDeduction"></td></tr>
+                <tr class="table-success"><th>최종 해약환급금</th><td id="resSurrender"></td></tr>
+                <tr class="table-danger"><th>해지환급률</th><td id="resRate"></td></tr>
+                <tr><th>산출 시각</th><td id="resTime"></td></tr>
+                </tbody>
+            </table>
+        </div>
+        <div id="initialMessage" class="alert alert-info text-center">
+            '계약 조회' 후 '산출 요청'을 진행해 주세요.
+        </div>
+    </div>
+</div>
+
+<script src="https://code.jquery.com/jquery-3.5.1.min.js"></script>
+<script src="https://stackpath.bootstrapcdn.com/bootstrap/4.5.2/js/bootstrap.min.js"></script>
+
+<script>
+    $(document).ready(function() {
+
+        const formatCurrency = (amount) => {
+            return new Intl.NumberFormat('ko-KR', { style: 'currency', currency: 'KRW' }).format(amount);
+        };
+
+        const updateResultArea = (data) => {
+            $('#resPolicyId').text(data.policyId);
+            $('#resTotalPaid').text(formatCurrency(data.totalPaidPremium));
+            $('#resReserve').text(formatCurrency(data.reserveValue));
+            $('#resDeduction').text(formatCurrency(data.expenseDeduction));
+            $('#resSurrender').text(formatCurrency(data.surrenderValue));
+            $('#resRate').text(data.resultRate.toFixed(2) + '%');
+            $('#resTime').text(new Date(data.calcCompletedAt).toLocaleString('ko-KR'));
+
+            $('#initialMessage').hide();
+            $('#resultArea').show();
+        };
+
+        let loadedPolicyData = null;
+
+        // 1. [핵심] 계약 조회 버튼 클릭 이벤트
+        $('#searchButton').click(function() {
+            const name = $('#searchName').val();
+            const rrn = $('#searchRRN').val();
+
+            if (!name || !rrn) {
+                alert('이름과 주민번호를 모두 입력해주세요.');
+                return;
+            }
+
+            $.ajax({
+                url: '/api/search-policy',
+                type: 'GET',
+                data: { name: name, residentRegNum: rrn },
+                success: function(policy) {
+                    if (policy) {
+                        alert('✅ 계약이 조회되었습니다. 총 납입액: ' + formatCurrency(policy.totalPaidPremium));
+                        loadedPolicyData = policy;
+                        $('#viewPolicyId').text(policy.policyId);
+                        $('#viewProductName').text(policy.productName);
+                        $('#viewContractPeriodYears').text(policy.contractPeriodYears);
+                        $('#viewMonthlyPremium').text(formatCurrency(policy.monthlyPremium));
+                        $('#viewTotalPaidPremium').text(formatCurrency(policy.totalPaidPremium));
+                        $('#policyResultArea').show();
+                    } else {
+                        alert('❌ 일치하는 고객 또는 계약이 없습니다. 초기화된 데이터를 확인해주세요.');
+                        $('#policyResultArea').hide();
+                    }
+                },
+                error: function(xhr) {
+                    alert('❌ 조회 오류: ' + xhr.status);
+                    $('#policyResultArea').hide();
+                }
+            });
+        });
+
+        // 2. [핵심] 조회된 계약 정보 사용 버튼
+        $('#usePolicyButton').click(function() {
+            if (loadedPolicyData) {
+                $('#policyId').val(loadedPolicyData.policyId);
+                $('#totalPaidPremium').val(loadedPolicyData.totalPaidPremium);
+                alert('계약 ID와 총 납입 원금이 산출 요청 폼에 입력되었습니다.');
+            }
+        });
+
+        // 3. '산출 요청' 버튼 클릭 이벤트 (기존 산출 로직)
+        $('#calcButton').click(function() {
+            const policyId = $('#policyId').val();
+            const totalPaidPremium = $('#totalPaidPremium').val();
+
+            if (!policyId || !totalPaidPremium) {
+                alert('계약 ID와 총 납입 보험료를 먼저 입력(혹은 조회 후 채우기)해주세요.');
+                return;
+            }
+
+            $('#calcButton').prop('disabled', true).text('산출 중...');
+
+            $.ajax({
+                url: '/api/calculate',
+                type: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({
+                    policyId: policyId,
+                    totalPaidPremium: totalPaidPremium
+                }),
+                success: function(data) {
+                    alert('✅ 산출이 완료되었습니다!');
+                    updateResultArea(data);
+                },
+                error: function(xhr) {
+                    alert('❌ 산출에 실패하였습니다. 오류: ' + xhr.status);
+                },
+                complete: function() {
+                    $('#calcButton').prop('disabled', false).text('해약환급금 산출 요청 (POST /api/calculate)');
+                }
+            });
+        });
+
+    });
+</script>
+</body>
+</html>Z
